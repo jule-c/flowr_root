@@ -264,6 +264,29 @@ sbatch scripts/generate_pdb.sl
 - `--compute_interactions`: Needed for interaction_conditional (using ProLIF to extract interactions)
 - `--filter_cond_substructure`: Filter to ensure inpainting constraint is satisfied
 
+**Reapplying fragment constraints to the final prediction (PDB/CIF generation)**
+
+For the standard pocket sampler's fragment-inpainting path, add `--final_inpaint` to reapply the reference constraints after the final model prediction, before coordinate restoration and molecule construction.
+Combine it with `--filter_cond_substructure` to check the decoded molecules and `--filter_valid_unique` for chemical-validity and uniqueness filtering:
+
+```bash
+uv run --no-sync python -m flowr.gen.generate_from_pdb \
+  --pdb_file protein.pdb \
+  --ligand_file reference.sdf \
+  --ckpt_path /path/to/checkpoint.ckpt \
+  --save_dir results \
+  --pocket_type holo --arch pocket --cut_pocket \
+  --substructure_inpainting --substructure 0 1 \
+  --final_inpaint --filter_cond_substructure --filter_valid_unique \
+  --sample_n_molecules_per_target 10 --max_sample_iter 20
+```
+
+The example replaces atoms **0 and 1** (zero-based reference indices); choose the indices to replace for your own ligand.
+`--final_inpaint` restores the kept atom features, coordinates and bonds between kept atoms; the editable region and its connections still come from generation.
+The final pass does not guarantee a chemically valid complete molecule or a full requested quota, so retain validity and substructure checks.
+Both `--final_inpaint` and `--filter_cond_substructure` remain opt-in and default to off.
+This example applies to `flowr.gen.generate_from_pdb`; it does not establish equivalent behavior in other entrypoints or the UI.
+
 ** Diversity filtering might starve inpainting runs:** diversity filtering might be a poor fit for the modes above: constrained outputs are similar by construction - every molecule keeps the same fixed core - so often pairs exceed the Tanimoto threshold and get discarded. Set, e.g., `--diversity_threshold 0.95`, which only drops near-duplicates. So, **when you enable any inpainting mode, either drop `--filter_diversity` and/or set `--diversity_threshold` according to your needs.**
 
 **Prior Options:**
