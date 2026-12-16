@@ -178,6 +178,9 @@ def evaluate(args):
                     device=device,
                 )
 
+            if not gen_ligs:
+                continue
+
             # Filter by validity and uniqueness
             if args.filter_valid_unique:
                 num_sampled = len(gen_ligs)
@@ -202,6 +205,10 @@ def evaluate(args):
                         sanitize=False,
                     )
                     print(f"Uniqueness rate: {round(len(gen_ligs) / num_sampled, 2)}")
+            # A batch can be emptied by sanitization; let the bounded loop retry.
+            if not gen_ligs:
+                continue
+
             # Filter by conditional substructure
             if args.filter_cond_substructure:
                 assert (
@@ -244,6 +251,9 @@ def evaluate(args):
                     f"Property/ADME filter pass rate: "
                     f"{round(len(gen_ligs) / max(num_before, 1), 2)}"
                 )
+
+            if not gen_ligs:
+                continue
 
             # Add to global ligand list
             all_gen_ligs.extend(gen_ligs)
