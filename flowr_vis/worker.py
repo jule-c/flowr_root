@@ -1773,6 +1773,57 @@ class _GenerationConfig:
     previous_smiles: Optional[List[str]] = None
 
 
+def _filter_substructure_batch(
+    gen_mols,
+    ref_mols,
+    original_ref_mol,
+    *,
+    inpainting_mode,
+    substructure_query,
+    canonicalize_conformer=False,
+):
+    """Only return candidates whose requested preservation check completed.
+
+    Failed decodes are excluded without shifting the corresponding tensor references.
+    The original reference remains a fallback when tensor-reference matching fails.
+    """
+    indices = [i for i, mol in enumerate(gen_mols) if mol is not None]
+    candidates = [gen_mols[i] for i in indices]
+    if not candidates:
+        return []
+
+    options = dict(
+        inpainting_mode=inpainting_mode,
+        substructure_query=substructure_query,
+        max_fragment_cuts=3,
+        canonicalize_conformer=canonicalize_conformer,
+    )
+    if ref_mols:
+        try:
+            refs = [ref_mols[i] for i in indices]
+            return gen_util.filter_substructure(candidates, refs, **options)
+        except Exception as exc:
+            logger.warning(
+                "Substructure filter with tensor ref failed (%s), "
+                "trying original ref mol...",
+                exc,
+            )
+    if original_ref_mol is not None:
+        try:
+            refs = [original_ref_mol] * len(candidates)
+            return gen_util.filter_substructure(candidates, refs, **options)
+        except Exception as exc:
+            logger.warning(
+                "Substructure filter with original ref failed (%s).", exc
+            )
+
+    logger.warning(
+        "Discarding %d candidates: requested substructure check could not complete.",
+        len(candidates),
+    )
+    return []
+
+
 def _run_flowr_generation(  # NOSONAR
     job: Dict[str, Any],
     config: _GenerationConfig,
@@ -2107,57 +2158,23 @@ def _run_flowr_generation(  # NOSONAR
                 if args.filter_cond_substructure and inpainting_mode is not None:
                     num_before_sub = len(gen_ligs_batch)
                     if num_before_sub > 0:
-                        filtered = False
-                        if ref_ligs_batch:
-                            try:
-                                gen_ligs_batch = gen_util.filter_substructure(
-                                    gen_ligs_batch,
-                                    ref_ligs_batch[: len(gen_ligs_batch)],
-                                    inpainting_mode=inpainting_mode,
-                                    substructure_query=args.substructure,
-                                    max_fragment_cuts=3,
-                                    canonicalize_conformer=args.canonicalize_conformer,
-                                )
-                                filtered = True
-                            except Exception as exc:
-                                logger.warning(
-                                    "[FLOWR] Substructure filter with tensor ref "
-                                    "failed (%s), trying original ref mol...",
-                                    exc,
-                                )
-                        if not filtered and original_ref_mol is not None:
-                            try:
-                                refs_fallback = [original_ref_mol] * num_before_sub
-                                gen_ligs_batch = gen_util.filter_substructure(
-                                    gen_ligs_batch,
-                                    refs_fallback,
-                                    inpainting_mode=inpainting_mode,
-                                    substructure_query=args.substructure,
-                                    max_fragment_cuts=3,
-                                    canonicalize_conformer=args.canonicalize_conformer,
-                                )
-                                filtered = True
-                            except Exception as exc:
-                                logger.warning(
-                                    "[FLOWR] Substructure filter with original "
-                                    "ref also failed (%s), skipping filter.",
-                                    exc,
-                                )
+                        gen_ligs_batch = _filter_substructure_batch(
+                            gen_ligs_batch,
+                            ref_ligs_batch,
+                            original_ref_mol,
+                            inpainting_mode=inpainting_mode,
+                            substructure_query=args.substructure,
+                            canonicalize_conformer=args.canonicalize_conformer,
+                        )
                         num_after_sub = len(gen_ligs_batch)
                         _sub_total_before += num_before_sub
                         _sub_total_after += num_after_sub
-                        if filtered:
-                            match_rate = (
-                                round(num_after_sub / num_before_sub, 2)
-                                if num_before_sub > 0
-                                else 0.0
-                            )
-                            logger.info(
-                                "[FLOWR] Substructure match rate: %s (%d/%d)",
-                                match_rate,
-                                num_after_sub,
-                                num_before_sub,
-                            )
+                        logger.info(
+                            "[FLOWR] Substructure match rate: %s (%d/%d)",
+                            round(num_after_sub / num_before_sub, 2),
+                            num_after_sub,
+                            num_before_sub,
+                        )
 
                 # ── Property / ADME filter (before extending accumulated list) ──
                 if mol_filter_pipeline.active:
@@ -2915,34 +2932,24 @@ def _run_flowr_generation_mol(  # NOSONAR
                 # ── Substructure filter (parity with SBDD) ──
                 if filter_cond_substructure and inpainting_mode is not None:
                     num_before_sub = len(gen_mols)
-                    if num_before_sub > 0 and original_ref_mol is not None:
-                        try:
-                            refs_for_filter = [original_ref_mol] * num_before_sub
-                            gen_mols = gen_util.filter_substructure(
-                                gen_mols,
-                                refs_for_filter,
-                                inpainting_mode=inpainting_mode,
-                                substructure_query=args.substructure,
-                                max_fragment_cuts=3,
-                                canonicalize_conformer=args.canonicalize_conformer,
-                            )
-                        except Exception as exc:
-                            logger.warning(
-                                "[FLOWR-MOL] Substructure filter failed (%s), "
-                                "skipping filter for this batch.",
-                                exc,
-                            )
+                    if num_before_sub > 0:
+                        gen_mols = _filter_substructure_batch(
+                            gen_mols,
+                            None,
+                            original_ref_mol,
+                            inpainting_mode=inpainting_mode,
+                            substructure_query=args.substructure,
+                            canonicalize_conformer=args.canonicalize_conformer,
+                        )
                         num_after_sub = len(gen_mols)
                         _sub_total_before += num_before_sub
                         _sub_total_after += num_after_sub
-                        if num_before_sub > 0:
-                            match_rate = round(num_after_sub / num_before_sub, 2)
-                            logger.info(
-                                "[FLOWR-MOL] Substructure filter: %d/%d (match rate %s)",
-                                num_after_sub,
-                                num_before_sub,
-                                match_rate,
-                            )
+                        logger.info(
+                            "[FLOWR-MOL] Substructure filter: %d/%d (match rate %s)",
+                            num_after_sub,
+                            num_before_sub,
+                            round(num_after_sub / num_before_sub, 2),
+                        )
 
                 # ── Property / ADME filter (before extending accumulated list) ──
                 if mol_filter_pipeline.active:
